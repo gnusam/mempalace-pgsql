@@ -291,17 +291,22 @@ class PalaceDB:
         real chunks land, so a formerly-empty file doesn't keep a stale
         sentinel that fails the freshness check forever.
 
+        A chunk already stored in this scope with the same text is neither
+        re-embedded nor redated: only its metadata is merged, so ``filed_at``
+        keeps telling when the text entered the palace (adapted from upstream
+        PR #3196). That is decided before the embed, which can last, while
+        other workstations write to the same rows: the metadata UPDATE
+        rechecks it, and a row that moved on goes through the upsert.
+
         ``source_mtime`` must be the mtime paired with the content the
         caller actually read and chunked — never a later re-stat (upstream
         PR #2088's TOCTOU: an append landing between read and re-stat gets
         stamped as already-mined and is silently skipped forever).
         """
         source_file = _sanitize_pg_str(source_file)
-        contents = [_sanitize_pg_str(c["content"]) for c in chunks]
-        embeddings = embed(contents) if contents else []
-        now = datetime.now()
         rows = []
-        for chunk, content, emb in zip(chunks, contents, embeddings):
+        for chunk in chunks:
+            content = _sanitize_pg_str(chunk["content"])
             meta_dict = dict(chunk.get("metadata") or {})
             if ingest_mode:
                 meta_dict.setdefault("ingest_mode", ingest_mode)
@@ -314,7 +319,7 @@ class PalaceDB:
                     self._mining_drawer_id(wing, chunk["room"], source_file, chunk["chunk_index"]),
                     chunk["room"],
                     content,
-                    emb,
+                    hashlib.md5(content.encode()).hexdigest(),
                     chunk["chunk_index"],
                     json.dumps(_sanitize_pg(meta_dict)),
                 )
@@ -322,6 +327,27 @@ class PalaceDB:
 
         scope_sql, scope_params = self._scope_clause(ingest_mode, extract_mode)
         keep_ids = [r[0] for r in rows]
+        mcp_owned, stored_md5 = set(), {}
+        if rows:
+            cur = self.conn().cursor()
+            cur.execute(
+                f"SELECT id, md5(content), {NOT_MCP_OWNED_SQL}, {scope_sql}"
+                " FROM drawers WHERE id = ANY(%s)",
+                (*scope_params, keep_ids),
+            )
+            for drawer_id, digest, minable, in_scope in cur.fetchall():
+                if not minable:
+                    mcp_owned.add(drawer_id)
+                elif in_scope:
+                    stored_md5[drawer_id] = digest
+        to_embed = [
+            content
+            for drawer_id, _, content, digest, _, _ in rows
+            if drawer_id not in mcp_owned and stored_md5.get(drawer_id) != digest
+        ]
+        embeddings = iter(embed(to_embed) if to_embed else [])
+        now = datetime.now()
+
         conn = self.conn()
         old_autocommit = conn.autocommit
         conn.autocommit = False
@@ -338,7 +364,25 @@ class PalaceDB:
                     "DELETE FROM drawers WHERE id = %s",
                     (self._registry_sentinel_id(source_file),),
                 )
-            for drawer_id, room, content, emb, chunk_index, meta in rows:
+            # One pass in chunk order, whatever each row needs: two miners of the
+            # same file upsert its rows in the same order, where handling the
+            # unchanged ones first would make them deadlock.
+            for drawer_id, room, content, digest, chunk_index, meta in rows:
+                if drawer_id in mcp_owned:
+                    continue
+                if stored_md5.get(drawer_id) == digest:
+                    # The scope clause also leaves out a row the MCP took over
+                    # since the read (see NOT_MCP_OWNED_SQL).
+                    cur.execute(
+                        "UPDATE drawers SET metadata = COALESCE(metadata, '{}'::jsonb) || %s::jsonb"
+                        f" WHERE id = %s AND md5(content) = %s AND {scope_sql}",
+                        (meta, drawer_id, digest, *scope_params),
+                    )
+                    if cur.rowcount:
+                        continue
+                    emb = embed([content])[0]
+                else:
+                    emb = next(embeddings)
                 cur.execute(
                     f"""INSERT INTO drawers (id, wing, room, content, embedding, source_file,
                        chunk_index, added_by, filed_at, metadata)

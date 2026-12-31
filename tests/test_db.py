@@ -1277,3 +1277,187 @@ class TestMcpEditSurvivesRemine:
         db.update_drawer(ids[1], content=self.EDIT)
         assert db.delete_by_source(src, dry_run=False)["deleted"] == 3
         assert self._ids(db, src) == set()
+
+
+class TestRemineKeepsUnchanged:
+    """A re-mine embeds and redates only the chunks whose text changed. What it
+    decided before embedding is rechecked in SQL: another workstation may have
+    written to the same rows in the meantime."""
+
+    WING = "test_unchanged"
+    CONVOS = {"ingest_mode": "convos", "extract_mode": "exchange"}
+    EDIT = "texte corrigé à la main pendant que le mineur calcule ses embeddings"
+
+    @pytest.fixture
+    def peer(self, db):
+        """Another workstation: its own connection to the same palace."""
+        from mempalace.db import PalaceDB
+
+        peer = PalaceDB(DATABASE_URL)
+        yield peer
+        peer.close()
+
+    def _chunks(self, n, changed=()):
+        # Accented on purpose: the text is compared by md5 computed on both sides.
+        chunks = TestReplaceFileDrawers()._chunks(n)
+        for i, chunk in enumerate(chunks):
+            chunk["content"] += "réécrit à la source" if i in changed else "inchangé, déjà là"
+        return chunks
+
+    def _mine(self, db, src, chunks, mtime, wing=WING, **scope):
+        return db.replace_file_drawers(wing, chunks, src, source_mtime=mtime, **scope)
+
+    def _seed(self, db, tmp_path, n=3, **scope):
+        f = tmp_path / "remined.md"
+        f.write_text("x")
+        src = str(f)
+        return src, self._mine(db, src, self._chunks(n), 1000.0, **scope)
+
+    def _spy(self, monkeypatch, during_first_embed=None):
+        """Record the texts embedded from now on; the optional callback runs
+        once, while the first embed is in progress."""
+        import mempalace.db as mdb
+
+        real_embed, seen = mdb.embed, []
+        pending = [during_first_embed] if during_first_embed else []
+
+        def spy(texts):
+            seen.extend(texts)
+            if pending:
+                pending.pop()()
+            return real_embed(texts)
+
+        monkeypatch.setattr(mdb, "embed", spy)
+        return seen
+
+    def _stamps(self, db, drawer_id):
+        cur = db.conn().cursor()
+        cur.execute(
+            "SELECT filed_at, embedding::text, added_by FROM drawers WHERE id = %s", (drawer_id,)
+        )
+        return cur.fetchone()
+
+    def test_unchanged_file_is_neither_embedded_nor_redated(self, db, monkeypatch, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        before = [self._stamps(db, i) for i in ids]
+        seen = self._spy(monkeypatch)
+        assert self._mine(db, src, self._chunks(3), 2000.0, agent="other-agent") == ids
+        assert seen == []
+        assert [self._stamps(db, i) for i in ids] == before
+        assert [_row(db, i)[3]["source_mtime"] for i in ids] == [2000.0] * 3
+        os.utime(src, (2000, 2000))
+        assert db.file_already_mined(src) is True
+
+    def test_only_the_changed_chunk_is_embedded(self, db, monkeypatch, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        before = [self._stamps(db, i) for i in ids]
+        seen = self._spy(monkeypatch)
+        chunks = self._chunks(3, changed={1})
+        self._mine(db, src, chunks, 2000.0)
+        assert seen == [chunks[1]["content"]]
+        after = [self._stamps(db, i) for i in ids]
+        assert (after[0], after[2]) == (before[0], before[2])
+        assert _row(db, ids[1])[0] == chunks[1]["content"]
+        assert after[1][0] > before[1][0]
+        assert after[1][1] != before[1][1]
+
+    def test_growing_file_files_only_the_new_chunk(self, db, monkeypatch, tmp_path):
+        from datetime import datetime
+
+        wing = "test_unchanged_grow"
+        src, _ = self._seed(db, tmp_path, n=2, wing=wing)
+        between = datetime.now()
+        seen = self._spy(monkeypatch)
+        ids = self._mine(db, src, self._chunks(3), 2000.0, wing=wing)
+        assert len(seen) == 1
+        assert db.get_drawers(where={"wing": wing}, since=between)["ids"] == [ids[2]]
+
+    def test_unchanged_convo_row_takes_the_new_metadata(self, db, monkeypatch, tmp_path):
+        src, ids = self._seed(db, tmp_path, **self.CONVOS)
+        fresh = {"authored_at": "2026-12-02T10:00:00", "file_content_hash": "h2"}
+        chunks = [dict(c, metadata=fresh) for c in self._chunks(3)]
+        seen = self._spy(monkeypatch)
+        self._mine(db, src, chunks, 2000.0, **self.CONVOS)
+        assert seen == []
+        assert _row(db, ids[1])[3] == {**fresh, **self.CONVOS, "source_mtime": 2000.0}
+
+    def test_mcp_owned_chunk_is_not_embedded(self, db, monkeypatch, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        db.update_drawer(ids[1], content=self.EDIT)
+        seen = self._spy(monkeypatch)
+        chunks = self._chunks(3, changed={0, 1, 2})
+        assert self._mine(db, src, chunks, 2000.0) == ids
+        assert seen == [chunks[0]["content"], chunks[2]["content"]]
+        assert _row(db, ids[1])[0] == self.EDIT
+
+    def test_same_text_in_another_scope_is_taken_over(self, db, tmp_path):
+        """A slot ID does not encode the scope: project mining a file already
+        mined as a convo must own the row, or the file never reads as mined."""
+        src, ids = self._seed(db, tmp_path, **self.CONVOS)
+        assert self._mine(db, src, self._chunks(3), 2000.0) == ids
+        assert "ingest_mode" not in _row(db, ids[0])[3]
+        os.utime(src, (2000, 2000))
+        assert db.file_already_mined(src) is True
+
+    def test_failed_write_does_not_stamp_the_unchanged_rows(self, db, monkeypatch, tmp_path):
+        """Stamped alone, they would make the file read as fully mined and the
+        chunk that failed would never be filed."""
+        import numpy as np
+
+        src, ids = self._seed(db, tmp_path)
+        monkeypatch.setattr(
+            "mempalace.db.embed", lambda texts: [np.zeros(3, dtype=np.float32) for _ in texts]
+        )
+        with pytest.raises(Exception):
+            self._mine(db, src, self._chunks(4), 2000.0)
+        db.reset()
+        assert [_row(db, i)[3]["source_mtime"] for i in ids] == [1000.0] * 3
+
+    def test_edit_during_the_embed_wins(self, db, peer, monkeypatch, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+
+        def edit():
+            for drawer_id in ids[:2]:
+                peer.update_drawer(drawer_id, content=self.EDIT)
+
+        self._spy(monkeypatch, edit)
+        self._mine(db, src, self._chunks(3, changed={0}), 2000.0)
+        for drawer_id in ids[:2]:
+            content, _, _, meta = _row(db, drawer_id)
+            assert (content, meta["ingest_mode"]) == (self.EDIT, "mcp")
+
+    def test_move_during_the_embed_wins(self, db, peer, monkeypatch, tmp_path):
+        """The text still matches, so only the ownership guard protects the
+        row; without it the convo metadata would put it back in its scope."""
+        src, ids = self._seed(db, tmp_path, **self.CONVOS)
+        self._spy(monkeypatch, lambda: peer.update_drawer(ids[1], room="archive"))
+        self._mine(db, src, self._chunks(3, changed={0}), 2000.0, **self.CONVOS)
+        _, _, room, meta = _row(db, ids[1])
+        assert (room, meta["ingest_mode"]) == ("archive", "mcp")
+
+    def test_delete_during_the_embed_is_refiled(self, db, peer, monkeypatch, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        self._spy(monkeypatch, lambda: peer.delete_drawer(ids[1]))
+        chunks = self._chunks(3, changed={0})
+        self._mine(db, src, chunks, 2000.0)
+        assert _row(db, ids[1])[0] == chunks[1]["content"]
+        assert self._stamps(db, ids[1])[1] is not None
+
+    def test_other_miner_during_the_embed_is_overwritten(self, db, peer, monkeypatch, tmp_path):
+        """Another workstation re-mines its own version of the file: the last
+        mine to commit wins on every row, text and embedding together."""
+        import json
+
+        import numpy as np
+
+        src, ids = self._seed(db, tmp_path)
+        before = self._stamps(db, ids[1])
+        theirs = self._chunks(3)
+        theirs[1]["content"] = "une autre version du fichier, minée ailleurs"
+        self._spy(monkeypatch, lambda: self._mine(peer, src, theirs, 1500.0))
+        chunks = self._chunks(3, changed={0})
+        self._mine(db, src, chunks, 2000.0)
+        content, _, _, meta = _row(db, ids[1])
+        assert (content, meta["source_mtime"]) == (chunks[1]["content"], 2000.0)
+        after = self._stamps(db, ids[1])
+        assert np.allclose(json.loads(after[1]), json.loads(before[1]), atol=1e-4)
