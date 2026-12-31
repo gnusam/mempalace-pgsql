@@ -218,15 +218,19 @@ if [ "$SINCE_LAST" -ge "$SAVE_INTERVAL" ] && [ "$EXCHANGE_COUNT" -gt 0 ]; then
     # the previous behaviour silently skipped the transcript whenever
     # MEMPAL_DIR was set, which was the most common configuration in the
     # wild.
+    # Both run in the background, so they can queue behind a running mine
+    # instead of being dropped (see mine-wrapper.sh).
     if is_valid_transcript_path "$TRANSCRIPT_PATH" && [ -f "$TRANSCRIPT_PATH" ]; then
-        "$MINE_CMD" "$(dirname "$TRANSCRIPT_PATH")" --mode convos \
+        MEMPAL_MINE_LOCK_WAIT="${MEMPAL_MINE_LOCK_WAIT:-300}" \
+            "$MINE_CMD" "$(dirname "$TRANSCRIPT_PATH")" --mode convos \
             >> "$STATE_DIR/hook.log" 2>&1 &
     elif [ -n "$TRANSCRIPT_PATH" ]; then
         echo "[$(date '+%H:%M:%S')] Skipping invalid transcript path: $TRANSCRIPT_PATH" \
             >> "$STATE_DIR/hook.log"
     fi
     if [ -n "$MEMPAL_DIR" ] && [ -d "$MEMPAL_DIR" ]; then
-        "$MINE_CMD" "$MEMPAL_DIR" --mode projects \
+        MEMPAL_MINE_LOCK_WAIT="${MEMPAL_MINE_LOCK_WAIT:-300}" \
+            "$MINE_CMD" "$MEMPAL_DIR" --mode projects \
             >> "$STATE_DIR/hook.log" 2>&1 &
     fi
 

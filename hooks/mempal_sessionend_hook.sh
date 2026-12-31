@@ -63,11 +63,12 @@ TRANSCRIPT_PATH="${TRANSCRIPT_PATH/#\~/$HOME}"
 
 echo "[$(date '+%H:%M:%S')] SESSION-END for session $SESSION_ID" >> "$STATE_DIR/hook.log"
 
-# Detach the final mine so we return within the SessionEnd budget. The
-# mine-wrapper's flock makes a race with a still-running Stop-hook mine
-# harmless (the loser is skipped; the miner is idempotent anyway).
+# Detach the final mine so we return within the SessionEnd budget. If a
+# Stop-hook mine still holds the mine-wrapper's flock, this one queues
+# behind it: it is the last chance to mine the end of the transcript.
 if is_valid_transcript_path "$TRANSCRIPT_PATH" && [ -f "$TRANSCRIPT_PATH" ]; then
-    nohup "$MINE_CMD" "$(dirname "$TRANSCRIPT_PATH")" --mode convos \
+    MEMPAL_MINE_LOCK_WAIT="${MEMPAL_MINE_LOCK_WAIT:-300}" \
+        nohup "$MINE_CMD" "$(dirname "$TRANSCRIPT_PATH")" --mode convos \
         >> "$STATE_DIR/hook.log" 2>&1 &
     disown
 elif [ -n "$TRANSCRIPT_PATH" ]; then

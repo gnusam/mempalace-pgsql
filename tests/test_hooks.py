@@ -6,6 +6,7 @@ its argv instead of spinning up Docker; mine-wrapper.sh itself is tested
 with a fake `docker` binary injected via PATH.
 """
 
+import fcntl
 import json
 import os
 import stat
@@ -287,6 +288,81 @@ class TestMineWrapperPathTranslation:
         env, home, calls = wrapper_env
         result = _run_wrapper([], env)
         assert result.returncode == 2
+
+
+# ── Held mine lock (port of upstream e5687ce0) ───────────────────────────
+
+
+def _hold_mine_lock(home):
+    state = home / ".mempalace" / "hook_state"
+    state.mkdir(parents=True)
+    handle = (state / "mine.lock").open("w")
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
+class TestMineWrapperHeldLock:
+    def test_skips_at_once_by_default(self, wrapper_env):
+        env, home, calls = wrapper_env
+        env.pop("MEMPAL_MINE_LOCK_WAIT", None)
+        lock = _hold_mine_lock(home)
+        result = _run_wrapper([str(home), "--mode", "projects"], env)
+        lock.close()
+        assert result.returncode == 0
+        assert not calls.exists()
+
+    def test_waits_for_the_lock_when_asked(self, wrapper_env):
+        env, home, calls = wrapper_env
+        pdir = home / "dev" / "myapp"
+        pdir.mkdir(parents=True)
+        lock = _hold_mine_lock(home)
+        proc = subprocess.Popen(
+            ["bash", str(REPO / "mine-wrapper.sh"), str(pdir), "--mode", "projects"],
+            env=dict(env, MEMPAL_MINE_LOCK_WAIT="10"),
+        )
+        time.sleep(1)
+        assert not calls.exists(), "nothing may run while the lock is held"
+        lock.close()
+        assert proc.wait(timeout=15) == 0
+        assert "mine /projects/myapp --mode projects" in calls.read_text()
+
+    def test_logs_the_refusal_when_the_wait_runs_out(self, wrapper_env):
+        env, home, calls = wrapper_env
+        lock = _hold_mine_lock(home)
+        result = _run_wrapper(
+            [str(home), "--mode", "projects"], dict(env, MEMPAL_MINE_LOCK_WAIT="1")
+        )
+        lock.close()
+        assert result.returncode == 0
+        assert not calls.exists()
+        log = (home / ".mempalace" / "hook_state" / "hook.log").read_text()
+        assert f"waited 1s, skipping {home}" in log
+
+
+@pytest.mark.parametrize(
+    ("hook", "expected"),
+    [
+        ("mempal_save_hook.sh", "300"),
+        ("mempal_sessionend_hook.sh", "300"),
+        # synchronous: compaction must not hang on another session's mine
+        ("mempal_precompact_hook.sh", ""),
+    ],
+)
+def test_only_background_mines_wait_for_the_lock(hook_env, tmp_path, hook, expected):
+    env, home, calls = hook_env
+    env.pop("MEMPAL_MINE_LOCK_WAIT", None)
+    waits = tmp_path / "waits.log"
+    Path(env["MEMPAL_MINE_CMD"]).write_text(
+        '#!/bin/bash\necho "wait=$MEMPAL_MINE_LOCK_WAIT" >> "%s"\n' % waits
+    )
+    transcript = _make_transcript(home, 20)
+    result = _run_hook(
+        HOOKS / hook, {"session_id": "abc-123", "transcript_path": str(transcript)}, env
+    )
+    assert result.returncode == 0
+    assert _wait_for(waits), "mine never ran"
+    time.sleep(0.2)
+    assert waits.read_text().splitlines() == [f"wait={expected}"]
 
 
 # ── Workspace modules must not shadow hook imports (upstream 5eb0ea95) ───

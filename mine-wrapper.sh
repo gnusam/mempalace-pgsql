@@ -18,9 +18,13 @@
 # Mining runs on CPU (no --gpus): it's an unattended background job and must
 # not reserve the dGPU out from under an interactive session. Concurrent
 # invocations (Stop + SessionEnd racing, several sessions ending at once)
-# serialize through a non-blocking flock — if a mine is already running the
-# new one is skipped, which is safe because the miner is idempotent
-# (mtime-aware file_already_mined) and the next trigger will catch up.
+# serialize through a flock. By default it is non-blocking — if a mine is
+# already running the new one is skipped. The background calls (Stop and
+# SessionEnd hooks) set MEMPAL_MINE_LOCK_WAIT=<seconds> to queue instead:
+# the next trigger only catches up for the same project, so a skipped last
+# mine would be lost for a project never reopened. Ported from upstream
+# e5687ce0 (PR #3148). Running a queued mine again is cheap: the miner is
+# idempotent (mtime-aware file_already_mined).
 
 set -euo pipefail
 
@@ -40,10 +44,11 @@ if [ -z "$HOST_PATH" ]; then
     exit 2
 fi
 
-# ── Serialize concurrent mines (skip, don't queue) ──────────────────
+# ── Serialize concurrent mines (skip, or queue when asked) ──────────
+LOCK_WAIT="${MEMPAL_MINE_LOCK_WAIT:-0}"
 exec 9>"$STATE_DIR/mine.lock"
-if ! flock -n 9; then
-    echo "[$(date '+%H:%M:%S')] mine-wrapper: mine already running, skipping $HOST_PATH" \
+if ! flock -w "$LOCK_WAIT" 9; then
+    echo "[$(date '+%H:%M:%S')] mine-wrapper: mine already running, waited ${LOCK_WAIT}s, skipping $HOST_PATH" \
         >> "$STATE_DIR/hook.log"
     exit 0
 fi
