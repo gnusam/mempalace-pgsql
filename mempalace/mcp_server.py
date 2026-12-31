@@ -577,14 +577,24 @@ def tool_kg_invalidate(subject: str, predicate: str, object: str, ended: str = N
     """Mark a fact as no longer true (set end date)."""
     try:
         ended = sanitize_iso_date(ended, "ended")
+        db = _get_db()
+        matched = db.invalidate(subject, predicate, object, ended=ended)
     except ValueError as e:
         return {"success": False, "error": str(e)}
-    db = _get_db()
-    db.invalidate(subject, predicate, object, ended=ended)
+    if not matched:
+        return {
+            "success": False,
+            "error": (
+                f"no active fact matched {subject!r} -> {predicate!r} -> {object!r}; "
+                "nothing was invalidated"
+            ),
+            "matched": 0,
+        }
     return {
         "success": True,
         "fact": f"{subject} → {predicate} → {object}",
         "ended": ended or "today",
+        "matched": matched,
     }
 
 

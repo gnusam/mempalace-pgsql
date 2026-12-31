@@ -1097,15 +1097,36 @@ class PalaceDB:
         return triple_id
 
     def invalidate(self, subject, predicate, obj, ended=None):
+        """End the matching open fact and return how many rows were ended.
+
+        ``0`` means no active fact matched, so nothing changed (upstream
+        b603385e, PR #3011).
+        """
         sub_id = self._entity_id(subject)
         obj_id = self._entity_id(obj)
         pred_norm = predicate.lower().replace(" ", "_")
         ended = ended or date.today().isoformat()
         cur = self.conn().cursor()
+        # Same inverted-interval rule as add_triple. valid_from is text: it is
+        # cut to the precision of `ended`, so a date-only end on the day of a
+        # datetime start stays allowed.
+        cur.execute(
+            """SELECT valid_from FROM triples
+               WHERE subject=%s AND predicate=%s AND object=%s AND valid_to IS NULL
+                 AND left(valid_from, %s) > %s""",
+            (sub_id, pred_norm, obj_id, len(ended), ended),
+        )
+        inverted = cur.fetchone()
+        if inverted:
+            raise ValueError(
+                f"ended={ended!r} is before valid_from={inverted[0]!r}; "
+                "an inverted interval would be invisible to every KG query"
+            )
         cur.execute(
             "UPDATE triples SET valid_to=%s WHERE subject=%s AND predicate=%s AND object=%s AND valid_to IS NULL",
             (ended, sub_id, pred_norm, obj_id),
         )
+        return cur.rowcount
 
     def query_entity(self, name, as_of=None, direction="both"):
         eid = self._entity_id(name)

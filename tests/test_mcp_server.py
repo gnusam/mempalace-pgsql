@@ -431,6 +431,29 @@ def test_kg_invalidate_rejects_malformed_ended(monkeypatch):
     assert "ended" in result["error"]
 
 
+def test_kg_invalidate_fails_when_no_active_fact_matched(monkeypatch):
+    class _NoMatchDB:
+        def invalidate(self, *a, **kw):
+            return 0
+
+    monkeypatch.setattr(mcp_server, "_get_db", lambda: _NoMatchDB())
+    result = mcp_server.tool_kg_invalidate("Alice", "works_at", "Acme")
+    assert result["success"] is False
+    assert result["matched"] == 0
+    assert "no active fact" in result["error"]
+
+
+def test_kg_invalidate_surfaces_inverted_interval_error(monkeypatch):
+    class _RaisingDB:
+        def invalidate(self, *a, **kw):
+            raise ValueError("ended='2026-01-01' is before valid_from='2026-02-01'")
+
+    monkeypatch.setattr(mcp_server, "_get_db", lambda: _RaisingDB())
+    result = mcp_server.tool_kg_invalidate("Alice", "works_at", "Acme", ended="2026-01-01")
+    assert result["success"] is False
+    assert "before valid_from" in result["error"]
+
+
 def test_kg_add_surfaces_inverted_interval_error(monkeypatch):
     class _RaisingDB:
         def add_triple(self, *a, **kw):

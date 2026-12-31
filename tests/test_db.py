@@ -184,6 +184,25 @@ class TestKnowledgeGraph:
         ended = [r for r in results if r["predicate"] == "uses" and not r["current"]]
         assert len(ended) > 0
 
+    def test_invalidate_returns_number_of_ended_facts(self, db):
+        fact = ("test_cnt_sub", "uses", "test_cnt_tool")
+        db.add_triple(*fact)
+        assert db.invalidate(*fact) == 1
+        assert db.invalidate(*fact) == 0
+        assert db.invalidate("test_cnt_sub", "uses", "test_cnt_absent") == 0
+
+    def test_invalidate_rejects_end_before_start(self, db):
+        fact = ("test_inv_order", "uses", "test_order_tool")
+        tid = db.add_triple(*fact, valid_from="2026-03-01")
+        with pytest.raises(ValueError, match="before valid_from"):
+            db.invalidate(*fact, ended="2026-02-01")
+        assert self._row(db, tid)[1] is None
+
+    def test_invalidate_accepts_same_day_as_datetime_start(self, db):
+        fact = ("test_same_day", "uses", "test_day_tool")
+        db.add_triple(*fact, valid_from="2026-03-01T09:00:00")
+        assert db.invalidate(*fact, ended="2026-03-01") == 1
+
     def test_query_entity_both_directions(self, db):
         db.add_triple("test_dir_a", "manages", "test_dir_b")
         outgoing = db.query_entity("test_dir_a", direction="outgoing")
