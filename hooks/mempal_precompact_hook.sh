@@ -8,8 +8,8 @@
 # context about what was discussed. This hook forces one final save of
 # EVERYTHING before that happens.
 #
-# Unlike the save hook (which triggers every N exchanges), this ALWAYS
-# blocks — because compaction is always worth saving before.
+# Unlike the save hook (which triggers every N exchanges), this mines on
+# every compaction and blocks the first one of a session.
 #
 # === INSTALL ===
 # Add to .claude/settings.local.json:
@@ -37,8 +37,8 @@
 # Claude Code sends JSON on stdin with:
 #   session_id — unique session identifier
 #
-# We always return decision: "block" with a reason telling the AI
-# to save everything. After the AI saves, compaction proceeds normally.
+# The first compaction returns decision: "block" with a reason telling the AI
+# to file its diary and KG facts; the next one within an hour goes through.
 #
 # === MEMPALACE CLI ===
 # The hook ALWAYS mines the active conversation transcript synchronously
@@ -103,10 +103,22 @@ if [ -n "$MEMPAL_DIR" ] && [ -d "$MEMPAL_DIR" ]; then
         >> "$STATE_DIR/hook.log" 2>&1
 fi
 
-# Always block — compaction = save everything
+# Block only the first compaction of a session, so the AI can file what matters
+# through the MCP tools; the next one (within MARKER_TTL) goes through.
+MARKER_TTL=3600
+MARKER="$STATE_DIR/blocked_${SESSION_ID}"
+if [ -f "$MARKER" ]; then
+    AGE=$(( $(date +%s) - $(stat -c %Y "$MARKER" 2>/dev/null || stat -f %m "$MARKER" 2>/dev/null || echo 0) ))
+    rm -f "$MARKER"
+    if [ "$AGE" -lt "$MARKER_TTL" ]; then
+        exit 0
+    fi
+fi
+touch "$MARKER"
+
 cat << 'HOOKJSON'
 {
   "decision": "block",
-  "reason": "COMPACTION IMMINENT. Save ALL topics, decisions, quotes, code, and important context from this session to your memory system. Be thorough — after compaction, detailed context will be lost. Organize into appropriate categories. Use verbatim quotes where possible. Save everything, then allow compaction to proceed."
+  "reason": "COMPACTION IMMINENT — mempalace est ta mémoire long-terme partagée et le transcript compacté ne la met pas à jour. Avant de laisser /compact réduire ton contexte, mets-la à jour via ses outils MCP :\n\n1) mcp__mempalace__mempalace_diary_write — résume cette session (ce qui s'est passé, ce que tu as appris, ce qui compte). Toujours.\n2) mcp__mempalace__mempalace_kg_add — pour chaque fait stable nouveau (personne, projet, décision durable, préférence), et mcp__mempalace__mempalace_kg_invalidate sur les anciens faits qui ont changé.\n\nEnsuite, redemande /compact à l'utilisateur : la prochaine compaction passera sans repasser par ce hook."
 }
 HOOKJSON

@@ -180,7 +180,7 @@ class TestSaveHookMineRouting:
 
 
 class TestPreCompactHookMineRouting:
-    def test_always_blocks_and_mines_synchronously(self, hook_env):
+    def test_first_call_blocks_and_mines_synchronously(self, hook_env):
         env, home, calls = hook_env
         transcript = _make_transcript(home, 2)
         result = _run_hook(
@@ -193,6 +193,34 @@ class TestPreCompactHookMineRouting:
         # synchronous: the call is recorded before the hook returns
         assert calls.exists()
         assert calls.read_text().strip() == f"{transcript.parent} --mode convos"
+
+    def test_second_call_passes_then_rearms(self, hook_env):
+        env, home, calls = hook_env
+        transcript = _make_transcript(home, 2)
+        payload = {"session_id": "abc-123", "transcript_path": str(transcript)}
+        hook = HOOKS / "mempal_precompact_hook.sh"
+
+        first = _run_hook(hook, payload, env)
+        second = _run_hook(hook, payload, env)
+        third = _run_hook(hook, payload, env)
+
+        assert "mempalace_diary_write" in json.loads(first.stdout)["reason"]
+        assert second.returncode == 0 and second.stdout.strip() == ""
+        assert json.loads(third.stdout)["decision"] == "block"
+        # every compaction mines, blocked or not
+        assert len(calls.read_text().splitlines()) == 3
+
+    def test_stale_marker_blocks_again(self, hook_env):
+        env, home, _ = hook_env
+        transcript = _make_transcript(home, 2)
+        payload = {"session_id": "abc-123", "transcript_path": str(transcript)}
+        hook = HOOKS / "mempal_precompact_hook.sh"
+
+        _run_hook(hook, payload, env)
+        marker = home / ".mempalace" / "hook_state" / "blocked_abc-123"
+        os.utime(marker, (time.time() - 7200, time.time() - 7200))
+
+        assert json.loads(_run_hook(hook, payload, env).stdout)["decision"] == "block"
 
 
 # ── mine-wrapper.sh path translation (docker stubbed via PATH) ───────────

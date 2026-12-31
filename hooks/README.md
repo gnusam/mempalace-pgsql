@@ -7,7 +7,7 @@ These hook scripts make MemPalace save automatically. No manual "save" commands 
 | Hook | When It Fires | What Happens |
 |------|--------------|-------------|
 | **Save Hook** | Every 15 human messages | Blocks the AI, tells it to save key topics/decisions/quotes to the palace |
-| **PreCompact Hook** | Right before context compaction | Emergency save — forces the AI to save EVERYTHING before losing context |
+| **PreCompact Hook** | Right before context compaction | Mines the transcript, then blocks the first compaction of a session so the AI files its diary and KG facts; the next one within an hour goes through |
 | **SessionEnd Hook** | On clean session exit | Final background mine of the transcript, so short sessions under the Stop interval are still captured |
 
 The AI does the actual filing — it knows the conversation context, so it classifies memories into the right wings/halls/closets. The hooks just tell it WHEN to save.
