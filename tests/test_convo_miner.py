@@ -240,6 +240,29 @@ def test_chunk_by_paragraph_keeps_short_paragraphs():
     assert any(c["content"].endswith("\n\nok") for c in chunks), "short paragraph was dropped"
 
 
+# --- Upstream 038a7e0e (PR #1137): the exchange chunker stores text verbatim ---
+
+
+def test_chunk_by_exchange_keeps_the_line_structure_of_a_response():
+    """Blank lines separate ideas and indentation carries code structure: a
+    response must not be flattened into one line."""
+    response = (
+        "First paragraph of the answer.\n\n"
+        "1. First step\n2. Second step\n\n"
+        "```python\ndef hello():\n    return 'world'\n```"
+    )
+    text = f"> show me the steps\n{response}\n\n> what next?\nRun it.\n\n> and then?\nShip it.\n"
+    chunks = convo_miner.chunk_exchanges(text)
+    assert response in "\n".join(c["content"] for c in chunks)
+
+
+def test_chunk_by_exchange_keeps_the_line_structure_of_the_preamble():
+    preamble = "Notes taken on the staging host:\n\n    make deploy\n    make check"
+    text = f"{preamble}\n\n> q one\nanswer one\n\n> q two\nanswer two\n\n> q three\nanswer three\n"
+    chunks = convo_miner.chunk_exchanges(text)
+    assert chunks[0]["content"].startswith(preamble)
+
+
 # --- Upstream 87e8baf (PR #732): 0-chunk files get a sentinel ---
 
 

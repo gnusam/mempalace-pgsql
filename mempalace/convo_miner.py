@@ -84,22 +84,23 @@ def _chunk_by_exchange(lines: list) -> list:
 
     preamble = []
     while i < len(lines) and not lines[i].strip().startswith(">"):
-        if lines[i].strip():
-            preamble.append(lines[i].strip())
+        preamble.append(lines[i])
         i += 1
-    _emit_bounded(chunks, " ".join(preamble))
+    _emit_bounded(chunks, "\n".join(preamble).strip("\n"))
 
     while i < len(lines):
         user_turn = lines[i].strip()
         i += 1
 
+        # Lines are kept as-is: blank lines and indentation carry meaning
+        # (paragraph breaks, list/code structure) and must survive verbatim.
         ai_lines = []
         while i < len(lines) and not lines[i].strip().startswith(">"):
-            if lines[i].strip():
-                ai_lines.append(lines[i].strip())
+            ai_lines.append(lines[i])
             i += 1
 
-        ai_response = " ".join(ai_lines)
+        # Trim only the blank lines left by the loop stopping at the next turn.
+        ai_response = "\n".join(ai_lines).rstrip("\n")
         content = f"{user_turn}\n{ai_response}" if ai_response else user_turn
         _emit_bounded(chunks, content)
 
