@@ -340,6 +340,24 @@ def test_chunk_by_exchange_tiny_unit_keeps_the_blank_line_before_it():
     _assert_verbatim_slices(content, chunks)
 
 
+# --- Upstream 7a69545f (PR #3275): no drawer without text ---
+
+
+@pytest.mark.parametrize("prompts", [1, 2, 3, 4])
+def test_chunk_exchanges_long_blank_run_leaves_no_blank_drawer(prompts):
+    """Slices of a long run of spaces used to be filed as drawers with no text
+    in them by the exchange path (three or more prompts)."""
+    answer = "Before the gap.\n" + " " * 3000 + "\nAfter the gap."
+    content = "\n\n".join(f"> question number {n}\n{answer}" for n in range(prompts))
+    chunks = convo_miner.chunk_exchanges(content)
+    assert all(c["content"].strip() for c in chunks)
+    assert [c["chunk_index"] for c in chunks] == list(range(len(chunks)))
+    stored = "\n".join(c["content"] for c in chunks)
+    assert [line.strip() for line in stored.splitlines() if line.strip()] == [
+        line for line in content.splitlines() if line.strip()
+    ]
+
+
 # --- Upstream 87e8baf (PR #732): 0-chunk files get a sentinel ---
 
 

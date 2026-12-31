@@ -66,9 +66,15 @@ def chunk_exchanges(content: str) -> list:
     quote_lines = sum(1 for line in lines if line.strip().startswith(">"))
 
     if quote_lines >= 3:
-        return _chunk_by_exchange(lines)
+        chunks = _chunk_by_exchange(lines)
     else:
-        return _chunk_by_paragraph(content)
+        chunks = _chunk_by_paragraph(content)
+
+    # Splitting a long run of whitespace can leave a slice with no text in it.
+    chunks = [chunk for chunk in chunks if chunk["content"].strip()]
+    for index, chunk in enumerate(chunks):
+        chunk["chunk_index"] = index
+    return chunks
 
 
 def _chunk_by_exchange(lines: list) -> list:
