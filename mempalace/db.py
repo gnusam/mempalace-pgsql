@@ -261,6 +261,16 @@ class PalaceDB:
             clause = f"({clause} OR metadata->>'ingest_mode' = 'registry')"
         return clause, params
 
+    @staticmethod
+    def _lock_source_file(cur, source_file):
+        """Hold off other mining passes over this file until the transaction ends.
+
+        Workstations share paths, so two can rewrite one file's rows at the
+        same time, in different orders (a purge takes the tail first), and
+        deadlock. To be taken before any row lock.
+        """
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (source_file,))
+
     def replace_file_drawers(
         self,
         wing,
@@ -353,6 +363,7 @@ class PalaceDB:
         conn.autocommit = False
         try:
             cur = conn.cursor()
+            self._lock_source_file(cur, source_file)
             delete_sql = f"DELETE FROM drawers WHERE source_file = %s AND {scope_sql}"
             delete_params = [source_file, *scope_params]
             if keep_ids:
@@ -364,9 +375,9 @@ class PalaceDB:
                     "DELETE FROM drawers WHERE id = %s",
                     (self._registry_sentinel_id(source_file),),
                 )
-            # One pass in chunk order, whatever each row needs: two miners of the
-            # same file upsert its rows in the same order, where handling the
-            # unchanged ones first would make them deadlock.
+            # One pass in chunk order, whatever each row needs: a miner still on
+            # a version without the file lock upserts in that order too, and
+            # handling the unchanged rows first would deadlock against it.
             for drawer_id, room, content, digest, chunk_index, meta in rows:
                 if drawer_id in mcp_owned:
                     continue
@@ -564,6 +575,7 @@ class PalaceDB:
         conn.autocommit = False
         try:
             cur = conn.cursor()
+            self._lock_source_file(cur, source_file)
             if purge_stale:
                 scope_sql, scope_params = self._scope_clause(ingest_mode, extract_mode)
                 cur.execute(

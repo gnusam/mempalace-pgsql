@@ -1405,18 +1405,18 @@ class TestRemineKeepsUnchanged:
         src = str(f)
         return src, self._mine(db, src, self._chunks(n), 1000.0, **scope)
 
-    def _spy(self, monkeypatch, during_first_embed=None):
-        """Record the texts embedded from now on; the optional callback runs
-        once, while the first embed is in progress."""
+    def _spy(self, monkeypatch, *during_embeds):
+        """Record the texts embedded from now on; the nth callback, if any,
+        runs once, while the nth embed is in progress."""
         import mempalace.db as mdb
 
         real_embed, seen = mdb.embed, []
-        pending = [during_first_embed] if during_first_embed else []
+        pending = list(during_embeds)
 
         def spy(texts):
             seen.extend(texts)
             if pending:
-                pending.pop()()
+                pending.pop(0)()
             return real_embed(texts)
 
         monkeypatch.setattr(mdb, "embed", spy)
@@ -1553,3 +1553,55 @@ class TestRemineKeepsUnchanged:
         assert (content, meta["source_mtime"]) == (chunks[1]["content"], 2000.0)
         after = self._stamps(db, ids[1])
         assert np.allclose(json.loads(after[1]), json.loads(before[1]), atol=1e-4)
+
+    @pytest.mark.parametrize("other, rows_left", [("longer", 3), ("emptied", 1)])
+    def test_concurrent_passes_on_one_file_do_not_deadlock(
+        self, db, peer, monkeypatch, tmp_path, other, rows_left
+    ):
+        """This mine of a shrunk file has locked the tail it purges and not yet
+        chunk 0 when another workstation's pass starts, from the other end."""
+        import threading
+
+        src, ids = self._seed(db, tmp_path)
+        peer_pid = peer.conn().info.backend_pid
+        errors = []
+
+        def other_pass():
+            try:
+                if other == "longer":
+                    self._mine(peer, src, self._chunks(3), 3000.0)
+                else:
+                    peer.register_empty_file(
+                        src, self.WING, source_mtime=3000.0, purge_stale=True, ingest_mode=None
+                    )
+            except Exception as e:
+                errors.append(e)
+
+        thread = threading.Thread(target=other_pass, daemon=True)
+
+        def rewrite_chunk_zero():
+            # Sends chunk 0 through the fallback embed, inside the transaction.
+            peer.conn().cursor().execute(
+                "UPDATE drawers SET content = 'autre version' WHERE id = %s", (ids[0],)
+            )
+
+        def start_other_pass():
+            thread.start()
+            cur = db.conn().cursor()
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                cur.execute("SELECT cardinality(pg_blocking_pids(%s))", (peer_pid,))
+                if cur.fetchone()[0]:
+                    return
+                time.sleep(0.02)
+            pytest.fail("the other pass never had to wait")
+
+        self._spy(monkeypatch, rewrite_chunk_zero, start_other_pass)
+        self._mine(db, src, self._chunks(2, changed={1}), 2000.0)
+        thread.join(20)
+        assert not thread.is_alive() and errors == []
+        cur = db.conn().cursor()
+        cur.execute("SELECT COUNT(*) FROM drawers WHERE source_file = %s", (src,))
+        assert cur.fetchone()[0] == rows_left
+        os.utime(src, (3000, 3000))
+        assert db.file_already_mined(src) is True, "the last pass to commit must win"
