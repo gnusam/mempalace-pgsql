@@ -522,7 +522,7 @@ def tool_add_drawer(
         }
 
     try:
-        drawer_id = db.add_drawer(wing, room, content, source_file or "", 0, added_by)
+        drawer_id = db.add_drawer(wing, room, content, source_file or "", 0, added_by, mcp=True)
         if drawer_id:
             logger.info(f"Filed drawer: {drawer_id} → {wing}/{room}")
             return {"success": True, "drawer_id": drawer_id, "wing": wing, "room": room}

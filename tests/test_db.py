@@ -1093,3 +1093,73 @@ class TestRegistrySentinelsHidden:
         # By-source delete reports and removes the sentinel.
         assert db.delete_by_source(src, dry_run=True)["matched"] == 1
         assert db.delete_by_source(src, dry_run=False)["deleted"] == 1
+
+
+# ── MCP-owned rows: ingest_mode='mcp' is out of every mining scope ───────
+
+
+def _row(db, drawer_id):
+    cur = db.conn().cursor()
+    cur.execute("SELECT content, wing, room, metadata FROM drawers WHERE id = %s", (drawer_id,))
+    return cur.fetchone()
+
+
+class TestMcpAddOwnership:
+    """An MCP add is keyed by content: source_file is only a label, so it can
+    neither collide with another add nor with a mined chunk slot."""
+
+    TOKEN = "OAuth refresh tokens are rotated every thirty days by the auth gateway"
+    GARDEN = "Tomatoes need full sun, deep watering and a sturdy stake in July"
+    BRAKES = "The motorcycle front brake caliper is torqued to thirty five newton metres"
+
+    def _add(self, db, monkeypatch, content, src):
+        import mempalace.mcp_server as mcp
+
+        monkeypatch.setattr(mcp, "_get_db", lambda: db)
+        res = mcp.tool_add_drawer("test_mcpown", "notes", content, source_file=src)
+        assert res["success"], res
+        return res["drawer_id"]
+
+    def _mine(self, db, src, n, mtime):
+        chunks = TestReplaceFileDrawers()._chunks(n, room="notes")
+        db.replace_file_drawers("test_mcpown", chunks, src, source_mtime=mtime)
+        return chunks
+
+    def test_two_adds_on_one_source_file_keep_both(self, db, monkeypatch, tmp_path):
+        import mempalace.mcp_server as mcp
+
+        src = str(tmp_path / "two_adds.md")
+        a = self._add(db, monkeypatch, self.TOKEN, src)
+        b = self._add(db, monkeypatch, self.GARDEN, src)
+        assert a != b
+        assert mcp.tool_get_drawer(a)["content"] == self.TOKEN
+        assert mcp.tool_get_drawer(b)["content"] == self.GARDEN
+
+    def test_add_does_not_overwrite_mined_chunk_zero(self, db, monkeypatch, tmp_path):
+        f = tmp_path / "mined.md"
+        f.write_text("x")
+        src = str(f)
+        chunks = self._mine(db, src, 2, 1000.0)
+        slot = db._mining_drawer_id("test_mcpown", "notes", src, 0)
+        added = self._add(db, monkeypatch, self.BRAKES, src)
+        assert _row(db, slot)[0] == chunks[0]["content"]
+        assert added != slot
+
+    def test_add_survives_remine(self, db, monkeypatch, tmp_path):
+        f = tmp_path / "survive.md"
+        f.write_text("x")
+        src = str(f)
+        self._mine(db, src, 2, 1000.0)
+        content = "Invoices are numbered per calendar year and never reused after voiding"
+        added = self._add(db, monkeypatch, content, src)
+        self._mine(db, src, 1, 2000.0)
+        row = _row(db, added)
+        assert row is not None and row[0] == content
+        assert row[3]["ingest_mode"] == "mcp"
+        assert "source_mtime" not in row[3]
+        os.utime(src, (2000, 2000))
+        assert db.file_already_mined(src) is True
+
+    def test_mining_add_drawer_keeps_slot_id(self, db):
+        d = db.add_drawer("test_mcpown", "code", "x", source_file="/a/c.py", chunk_index=0)
+        assert d == db._mining_drawer_id("test_mcpown", "code", "/a/c.py", 0)

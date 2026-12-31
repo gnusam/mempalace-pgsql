@@ -374,13 +374,25 @@ class PalaceDB:
             conn.autocommit = old_autocommit
 
     def add_drawer(
-        self, wing, room, content, source_file="", chunk_index=0, agent="mempalace", metadata=None
+        self,
+        wing,
+        room,
+        content,
+        source_file="",
+        chunk_index=0,
+        agent="mempalace",
+        metadata=None,
+        mcp=False,
     ):
         # Mining path: ID = hash(source_file + chunk_index) — deterministic
         # per file+chunk slot so re-mining a modified file targets the same
         # row and can update it via the ON CONFLICT DO UPDATE clause below.
         #
-        # MCP / diary path: ID = hash(content) — deterministic per content,
+        # MCP (mcp=True) / diary path: ID = hash(content), even when an MCP
+        # add names a source_file (then a mere label: a slot ID would let two
+        # adds, or an add and a mined chunk, overwrite each other). MCP rows
+        # are marked ingest_mode='mcp' and get no source_mtime, which keeps
+        # them out of mining (see NOT_MCP_OWNED_SQL). Deterministic per content,
         # so re-filing identical content is idempotent (same ID → upsert
         # becomes a no-op UPDATE with the same values). This replaces the
         # old content[:200] + datetime.now() hash which produced a fresh ID
@@ -391,7 +403,8 @@ class PalaceDB:
         # stored (cleaned) content across re-mines of the same file.
         content = _sanitize_pg_str(content)
         source_file = _sanitize_pg_str(source_file) if source_file else source_file
-        if source_file:
+        mining = bool(source_file) and not mcp
+        if mining:
             drawer_id = self._mining_drawer_id(wing, room, source_file, chunk_index)
         else:
             digest = hashlib.md5(content.encode()).hexdigest()[:16]
@@ -401,11 +414,13 @@ class PalaceDB:
         # detect when a file has been edited since it was last mined. We
         # merge into any caller-supplied metadata rather than replacing it.
         meta_dict = dict(metadata or {})
-        if source_file and "source_mtime" not in meta_dict:
+        if mining and "source_mtime" not in meta_dict:
             try:
                 meta_dict["source_mtime"] = os.path.getmtime(source_file)
             except OSError:
                 pass
+        if mcp:
+            meta_dict["ingest_mode"] = "mcp"
         meta = json.dumps(_sanitize_pg(meta_dict))
         cur = self.conn().cursor()
         try:
