@@ -468,45 +468,51 @@ class PalaceDB:
         if mcp:
             meta_dict["ingest_mode"] = "mcp"
         meta = json.dumps(_sanitize_pg(meta_dict))
-        # A slot upsert must not overwrite a row the MCP has since edited; a
-        # content ID can only collide with the same text, so it stays open.
-        guard = f"WHERE {NOT_MCP_OWNED_SQL}" if mining else ""
+        # Neither path may overwrite an edited row. A slot upsert skips the rows
+        # the MCP owns. A content ID outlives the text it was computed from
+        # (update_drawer keeps it), so its upsert only takes a row still
+        # holding that text; otherwise the next free suffixed ID is used,
+        # found the same way each time, so re-filing stays idempotent.
+        guard = NOT_MCP_OWNED_SQL if mining else "drawers.content = EXCLUDED.content"
+        base_id, suffix = drawer_id, 1
         cur = self.conn().cursor()
         try:
-            # Upsert so that re-mining a modified file actually updates the
-            # row instead of being silently dropped (the old ON CONFLICT DO
-            # NOTHING was the data-stagnation bug from upstream finding #11).
-            # For content-based MCP IDs the upsert is a no-op when content
-            # is unchanged and idempotent when it is.
-            cur.execute(
-                f"""INSERT INTO drawers (id, wing, room, content, embedding, source_file,
-                   chunk_index, added_by, filed_at, metadata)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (id) DO UPDATE SET
-                     wing        = EXCLUDED.wing,
-                     room        = EXCLUDED.room,
-                     content     = EXCLUDED.content,
-                     embedding   = EXCLUDED.embedding,
-                     source_file = EXCLUDED.source_file,
-                     chunk_index = EXCLUDED.chunk_index,
-                     added_by    = EXCLUDED.added_by,
-                     filed_at    = EXCLUDED.filed_at,
-                     metadata    = EXCLUDED.metadata
-                   {guard}""",
-                (
-                    drawer_id,
-                    wing,
-                    room,
-                    content,
-                    emb,
-                    source_file,
-                    chunk_index,
-                    agent,
-                    datetime.now(),
-                    meta,
-                ),
-            )
-            return drawer_id
+            while True:
+                # Upsert so that re-mining a modified file actually updates the
+                # row instead of being silently dropped (the old ON CONFLICT DO
+                # NOTHING was the data-stagnation bug from upstream finding #11).
+                cur.execute(
+                    f"""INSERT INTO drawers (id, wing, room, content, embedding, source_file,
+                       chunk_index, added_by, filed_at, metadata)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (id) DO UPDATE SET
+                         wing        = EXCLUDED.wing,
+                         room        = EXCLUDED.room,
+                         content     = EXCLUDED.content,
+                         embedding   = EXCLUDED.embedding,
+                         source_file = EXCLUDED.source_file,
+                         chunk_index = EXCLUDED.chunk_index,
+                         added_by    = EXCLUDED.added_by,
+                         filed_at    = EXCLUDED.filed_at,
+                         metadata    = EXCLUDED.metadata
+                       WHERE {guard}""",
+                    (
+                        drawer_id,
+                        wing,
+                        room,
+                        content,
+                        emb,
+                        source_file,
+                        chunk_index,
+                        agent,
+                        datetime.now(),
+                        meta,
+                    ),
+                )
+                if mining or cur.rowcount:
+                    return drawer_id
+                suffix += 1
+                drawer_id = f"{base_id}_{suffix}"
         except Exception:
             self.conn().rollback()
             raise

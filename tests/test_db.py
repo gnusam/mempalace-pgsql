@@ -1216,6 +1216,42 @@ class TestMcpAddOwnership:
         os.utime(src, (2000, 2000))
         assert db.file_already_mined(src) is True
 
+    @pytest.mark.parametrize("src, room", [("", "readd_free"), ("/notes/calls.md", "readd_src")])
+    def test_readding_the_original_text_keeps_the_edits(self, db, src, room):
+        """An edited row keeps the ID of its first text: filing that text again
+        must not land on it, however many times this happens."""
+
+        def add():
+            return db.add_drawer("test_mcpown", room, self.TOKEN, source_file=src, mcp=True)
+
+        first = add()
+        assert add() == first
+        db.update_drawer(first, content=self.GARDEN)
+        second = add()
+        assert add() == second
+        db.update_drawer(second, content=self.BRAKES)
+        third = add()
+        assert [_row(db, i)[0] for i in (first, second, third)] == [
+            self.GARDEN,
+            self.BRAKES,
+            self.TOKEN,
+        ]
+
+    def test_rewriting_an_edited_diary_entry_files_it(self, db, monkeypatch):
+        import mempalace.mcp_server as mcp
+
+        monkeypatch.setattr(mcp, "_get_db", lambda: db)
+
+        def write():
+            res = mcp.tool_diary_write("tester", self.TOKEN, wing="test_mcpown_diary")
+            assert res["success"], res
+            return res["entry_id"]
+
+        first = write()
+        db.update_drawer(first, content=self.GARDEN)
+        assert _row(db, write())[0] == self.TOKEN
+        assert _row(db, first)[0] == self.GARDEN
+
     def test_mining_add_drawer_keeps_slot_id(self, db):
         d = db.add_drawer("test_mcpown", "code", "x", source_file="/a/c.py", chunk_index=0)
         assert d == db._mining_drawer_id("test_mcpown", "code", "/a/c.py", 0)
