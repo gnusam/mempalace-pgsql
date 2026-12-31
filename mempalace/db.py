@@ -35,6 +35,12 @@ EMBEDDING_DIM = 384
 # mining) visible, where a plain <> would drop their NULL.
 NOT_REGISTRY_SQL = "((metadata->>'ingest_mode') IS DISTINCT FROM 'registry')"
 
+# A row with metadata.ingest_mode = 'mcp' belongs to the MCP (added or edited
+# through it): mining never deletes nor overwrites it. Its mode matches no
+# _scope_clause, so purges skip it; upserts by id must carry this guard, which
+# is qualified "drawers." so it works in ON CONFLICT, UPDATE and DELETE.
+NOT_MCP_OWNED_SQL = "((drawers.metadata->>'ingest_mode') IS DISTINCT FROM 'mcp')"
+
 
 def with_visible(clauses):
     """AND the not-a-sentinel predicate onto a WHERE fragment (may be empty)."""
@@ -233,7 +239,8 @@ class PalaceDB:
         exchange-mode and general-mode drawers coexist for the same
         transcript without deleting or invalidating each other — the
         over-match class upstream hit in PR #2089, where a legacy
-        no-extract_mode rule purged the sweeper's own drawers.
+        no-extract_mode rule purged the sweeper's own drawers. MCP-owned rows
+        (ingest_mode='mcp') belong to no scope.
 
         With ``include_registry`` (the freshness check) the file's 0-chunk
         registry sentinel counts toward any scope — "this file yielded
