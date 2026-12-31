@@ -1163,3 +1163,117 @@ class TestMcpAddOwnership:
     def test_mining_add_drawer_keeps_slot_id(self, db):
         d = db.add_drawer("test_mcpown", "code", "x", source_file="/a/c.py", chunk_index=0)
         assert d == db._mining_drawer_id("test_mcpown", "code", "/a/c.py", 0)
+
+
+class TestMcpEditSurvivesRemine:
+    """update_drawer hands a mined row over to the MCP: re-mining the source,
+    changed, shrunk or emptied, neither overwrites nor deletes it."""
+
+    WING = "test_editkeep"
+    EDIT = "texte corrigé à la main pendant la relecture du transcript"
+
+    def _chunks(self, n):
+        return TestReplaceFileDrawers()._chunks(n)
+
+    def _mine(self, db, src, chunks, mtime, **scope):
+        return db.replace_file_drawers(self.WING, chunks, src, source_mtime=mtime, **scope)
+
+    def _seed(self, db, tmp_path, **scope):
+        f = tmp_path / "edited.md"
+        f.write_text("x")
+        src = str(f)
+        return src, self._mine(db, src, self._chunks(3), 1000.0, **scope)
+
+    def _ids(self, db, src):
+        cur = db.conn().cursor()
+        cur.execute("SELECT id FROM drawers WHERE source_file = %s", (src,))
+        return {r[0] for r in cur.fetchall()}
+
+    def test_edited_content_survives_remine(self, db, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        assert db.update_drawer(ids[1], content=self.EDIT)
+        self._mine(db, src, self._chunks(3), 2000.0)
+        assert _row(db, ids[1])[0] == self.EDIT
+
+    def test_edit_wins_over_changed_source(self, db, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        db.update_drawer(ids[1], content=self.EDIT)
+        chunks = self._chunks(3)
+        chunks[0]["content"] = "new source text for the first chunk"
+        chunks[1]["content"] = "new source text for the second chunk"
+        self._mine(db, src, chunks, 2000.0)
+        assert _row(db, ids[1])[0] == self.EDIT
+        assert _row(db, ids[0])[0] == chunks[0]["content"]
+
+    def test_appended_tail_survives_remine(self, db, monkeypatch, tmp_path):
+        import mempalace.mcp_server as mcp
+
+        monkeypatch.setattr(mcp, "_get_db", lambda: db)
+        src, ids = self._seed(db, tmp_path)
+        assert mcp.tool_update_drawer(ids[1], content="suite", append=True)["success"]
+        self._mine(db, src, self._chunks(3), 2000.0)
+        assert _row(db, ids[1])[0].endswith("suite")
+
+    def test_move_survives_remine(self, db, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        db.update_drawer(ids[1], wing="test_editkeep_moved", room="archive")
+        self._mine(db, src, self._chunks(3), 2000.0)
+        assert _row(db, ids[1])[1:3] == ("test_editkeep_moved", "archive")
+
+    def test_edited_tail_survives_shrunk_remine(self, db, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        db.update_drawer(ids[2], content=self.EDIT)
+        self._mine(db, src, self._chunks(2), 2000.0)
+        assert self._ids(db, src) == set(ids)
+
+    def test_edited_row_survives_emptied_file(self, db, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        db.update_drawer(ids[0], content=self.EDIT)
+        self._mine(db, src, [], 3000.0)
+        assert self._ids(db, src) == {ids[0]}
+
+    def test_edit_records_mined_mode(self, db, tmp_path):
+        _, ids = self._seed(db, tmp_path, ingest_mode="convos", extract_mode="exchange")
+        for content in (self.EDIT, "seconde correction"):
+            db.update_drawer(ids[1], content=content)
+            meta = _row(db, ids[1])[3]
+            assert meta["ingest_mode"] == "mcp"
+            assert meta["mined_ingest_mode"] == "convos"
+            assert meta["extract_mode"] == "exchange"
+
+    def test_edit_of_project_row_has_no_mined_mode(self, db, tmp_path):
+        _, ids = self._seed(db, tmp_path)
+        db.update_drawer(ids[1], content=self.EDIT)
+        meta = _row(db, ids[1])[3]
+        assert meta["ingest_mode"] == "mcp"
+        assert "mined_ingest_mode" not in meta
+
+    def test_edit_without_source_or_on_sentinel_keeps_mode(self, db, tmp_path):
+        note = db.add_drawer(self.WING, "notes", "note libre sans fichier source")
+        db.update_drawer(note, content="note libre corrigée")
+        assert "ingest_mode" not in _row(db, note)[3]
+        f = tmp_path / "empty.md"
+        f.write_text("x")
+        sentinel = db.register_empty_file(str(f), self.WING)
+        db.update_drawer(sentinel, room="archive")
+        assert _row(db, sentinel)[3]["ingest_mode"] == "registry"
+
+    def test_file_with_edited_row_reads_as_mined(self, db, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        db.update_drawer(ids[1], content=self.EDIT)
+        self._mine(db, src, self._chunks(3), 2000.0)
+        os.utime(src, (2000, 2000))
+        assert db.file_already_mined(src) is True
+
+    def test_slot_add_drawer_keeps_edit(self, db, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        db.update_drawer(ids[1], content=self.EDIT)
+        d = db.add_drawer(self.WING, "general", "nouveau", source_file=src, chunk_index=1)
+        assert d == ids[1]
+        assert _row(db, ids[1])[0] == self.EDIT
+
+    def test_delete_by_source_still_removes_edited_row(self, db, tmp_path):
+        src, ids = self._seed(db, tmp_path)
+        db.update_drawer(ids[1], content=self.EDIT)
+        assert db.delete_by_source(src, dry_run=False)["deleted"] == 3
+        assert self._ids(db, src) == set()

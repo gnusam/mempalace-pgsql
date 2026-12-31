@@ -284,7 +284,8 @@ class PalaceDB:
         batch; PostgreSQL lets us make the whole file atomic instead).
 
         Rows outside the (ingest_mode, extract_mode) scope survive: see
-        _scope_clause. An empty ``chunks`` list purges the scope's rows —
+        _scope_clause. MCP-owned rows are one of them, and the upsert leaves
+        a chunk whose slot they hold unwritten (NOT_MCP_OWNED_SQL). An empty ``chunks`` list purges the scope's rows —
         a file whose current content yields nothing must not keep serving
         its old drawers. The file's registry sentinel is dropped whenever
         real chunks land, so a formerly-empty file doesn't keep a stale
@@ -339,7 +340,7 @@ class PalaceDB:
                 )
             for drawer_id, room, content, emb, chunk_index, meta in rows:
                 cur.execute(
-                    """INSERT INTO drawers (id, wing, room, content, embedding, source_file,
+                    f"""INSERT INTO drawers (id, wing, room, content, embedding, source_file,
                        chunk_index, added_by, filed_at, metadata)
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (id) DO UPDATE SET
@@ -351,7 +352,8 @@ class PalaceDB:
                          chunk_index = EXCLUDED.chunk_index,
                          added_by    = EXCLUDED.added_by,
                          filed_at    = EXCLUDED.filed_at,
-                         metadata    = EXCLUDED.metadata""",
+                         metadata    = EXCLUDED.metadata
+                       WHERE {NOT_MCP_OWNED_SQL}""",
                     (
                         drawer_id,
                         wing,
@@ -422,6 +424,9 @@ class PalaceDB:
         if mcp:
             meta_dict["ingest_mode"] = "mcp"
         meta = json.dumps(_sanitize_pg(meta_dict))
+        # A slot upsert must not overwrite a row the MCP has since edited; a
+        # content ID can only collide with the same text, so it stays open.
+        guard = f"WHERE {NOT_MCP_OWNED_SQL}" if mining else ""
         cur = self.conn().cursor()
         try:
             # Upsert so that re-mining a modified file actually updates the
@@ -430,7 +435,7 @@ class PalaceDB:
             # For content-based MCP IDs the upsert is a no-op when content
             # is unchanged and idempotent when it is.
             cur.execute(
-                """INSERT INTO drawers (id, wing, room, content, embedding, source_file,
+                f"""INSERT INTO drawers (id, wing, room, content, embedding, source_file,
                    chunk_index, added_by, filed_at, metadata)
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (id) DO UPDATE SET
@@ -442,7 +447,8 @@ class PalaceDB:
                      chunk_index = EXCLUDED.chunk_index,
                      added_by    = EXCLUDED.added_by,
                      filed_at    = EXCLUDED.filed_at,
-                     metadata    = EXCLUDED.metadata""",
+                     metadata    = EXCLUDED.metadata
+                   {guard}""",
                 (
                     drawer_id,
                     wing,
@@ -852,6 +858,10 @@ class PalaceDB:
         ID encodes the original wing/room, but the ID is only a key; search
         and filters read the columns. Returns True when a row was updated.
         Adapted from upstream tool_update_drawer for the PG backend.
+
+        A mined row (one with a source_file, sentinels aside) becomes
+        MCP-owned in the same UPDATE, so no later mine can undo the edit; its
+        previous ingest_mode, if any, is kept as mined_ingest_mode.
         """
         sets, params = [], []
         if content is not None:
@@ -866,6 +876,13 @@ class PalaceDB:
             params.append(room)
         if not sets:
             return False
+        sets.append(
+            "metadata = CASE WHEN COALESCE(source_file, '') = ''"
+            " OR metadata->>'ingest_mode' IN ('mcp', 'registry') THEN metadata"
+            " ELSE COALESCE(metadata, '{}'::jsonb)"
+            " || jsonb_strip_nulls(jsonb_build_object('mined_ingest_mode', metadata->'ingest_mode'))"
+            " || jsonb_build_object('ingest_mode', 'mcp') END"
+        )
         cur = self.conn().cursor()
         cur.execute(
             f"UPDATE drawers SET {', '.join(sets)} WHERE id = %s",
