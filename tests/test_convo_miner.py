@@ -120,6 +120,22 @@ def _subagent_tree(root):
     (root / "proj" / "mysubagents" / "keep.jsonl").write_text("{}\n", encoding="utf-8")
 
 
+def test_scan_convos_skips_workflow_state_files():
+    tmpdir = tempfile.mkdtemp()
+    try:
+        root = Path(tmpdir)
+        (root / "sess" / "workflows").mkdir(parents=True)
+        (root / "sess" / "workflows" / "wf_1a2b.json").write_text("{}", encoding="utf-8")
+        (root / "sess" / "workflows" / "notes.json").write_text("{}", encoding="utf-8")
+        (root / "sess" / "workflows" / "wf_journal.jsonl").write_text("{}\n", encoding="utf-8")
+        (root / "sess" / "wf_export.json").write_text("{}", encoding="utf-8")
+        files = sorted(p.name for p in scan_convos(str(root)))
+        # Only wf_*.json directly under a `workflows` directory is state.
+        assert files == ["notes.json", "wf_export.json", "wf_journal.jsonl"]
+    finally:
+        shutil.rmtree(tmpdir)
+
+
 def test_scan_convos_prunes_subagents_when_excluded():
     tmpdir = tempfile.mkdtemp()
     try:

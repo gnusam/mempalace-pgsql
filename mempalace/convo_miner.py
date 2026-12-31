@@ -353,6 +353,14 @@ def scan_convos(convo_dir: str, include_subagents: bool = True) -> list:
         for filename in filenames:
             if filename.endswith(".meta.json"):
                 continue
+            # Workflow run state, not a conversation. Ported from upstream
+            # 4e82b1ef + 9beef20b (PR #2716), that filter only.
+            if (
+                filename.startswith("wf_")
+                and filename.endswith(".json")
+                and os.path.basename(root) == "workflows"
+            ):
+                continue
             filepath = Path(root) / filename
             if filepath.suffix.lower() in CONVO_EXTENSIONS:
                 # Skip symlinks and oversized files. Ported from upstream
