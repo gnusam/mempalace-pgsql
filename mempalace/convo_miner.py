@@ -11,6 +11,7 @@ Same palace as project mining. Different ingest strategy.
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from collections import defaultdict
@@ -86,23 +87,26 @@ def _chunk_by_exchange(lines: list) -> list:
     while i < len(lines) and not lines[i].strip().startswith(">"):
         preamble.append(lines[i])
         i += 1
-    _emit_bounded(chunks, "\n".join(preamble).strip("\n"))
+    raw_preamble = "\n".join(preamble)
+    _emit_bounded(chunks, raw_preamble.strip("\n"))
+    # What stood between the previous unit and the next one in the source, so
+    # that a unit small enough to join a drawer is joined as it was written.
+    gap = "\n" * (len(raw_preamble) - len(raw_preamble.rstrip("\n")) + 1)
 
     while i < len(lines):
-        user_turn = lines[i].strip()
-        i += 1
-
         # Lines are kept as-is: blank lines and indentation carry meaning
         # (paragraph breaks, list/code structure) and must survive verbatim.
-        ai_lines = []
+        unit = [lines[i]]
+        i += 1
         while i < len(lines) and not lines[i].strip().startswith(">"):
-            ai_lines.append(lines[i])
+            unit.append(lines[i])
             i += 1
 
         # Trim only the blank lines left by the loop stopping at the next turn.
-        ai_response = "\n".join(ai_lines).rstrip("\n")
-        content = f"{user_turn}\n{ai_response}" if ai_response else user_turn
-        _emit_bounded(chunks, content)
+        raw_unit = "\n".join(unit)
+        content = raw_unit.rstrip("\n")
+        _emit_bounded(chunks, content, joiner=gap)
+        gap = "\n" * (len(raw_unit) - len(content) + 1)
 
     return chunks
 
@@ -149,19 +153,32 @@ def _split_bounded(content: str) -> list:
 
 
 def _chunk_by_paragraph(content: str) -> list:
-    """Fallback: chunk by paragraph breaks."""
+    """Fallback: chunk by paragraph breaks.
+
+    Drawers are slices of ``content``: indentation and blank lines inside one
+    stay as written, and only blank lines between two drawers are left out.
+    """
     chunks = []
-    paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
+    body = content.strip("\n")
+    # Units at even positions, the newlines that separate them at odd ones.
+    parts = re.split(r"(\n{2,})", body)
 
     # If no paragraph breaks and long content, chunk by line groups
-    if len(paragraphs) <= 1 and content.count("\n") > 20:
-        lines = content.split("\n")
+    if sum(1 for part in parts if part.strip()) <= 1 and body.count("\n") > 20:
+        lines = body.split("\n")
+        parts = []
         for i in range(0, len(lines), 25):
-            _emit_bounded(chunks, "\n".join(lines[i : i + 25]).strip())
-        return chunks
+            parts += ["\n".join(lines[i : i + 25]), "\n"]
 
-    for para in paragraphs:
-        _emit_bounded(chunks, para, joiner="\n\n")
+    # What stood between the last drawer and the next unit, so that a unit
+    # small enough to join that drawer is joined as it was written.
+    gap = ""
+    for part in parts:
+        if part.strip():
+            _emit_bounded(chunks, part, joiner=gap)
+            gap = ""
+        else:
+            gap += part
 
     return chunks
 

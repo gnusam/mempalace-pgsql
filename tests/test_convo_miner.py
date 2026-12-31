@@ -3,6 +3,8 @@ import tempfile
 import shutil
 from pathlib import Path
 
+import pytest
+
 from mempalace import convo_miner
 from mempalace.convo_miner import mine_convos, scan_convos
 from mempalace.db import PalaceDB
@@ -261,6 +263,81 @@ def test_chunk_by_exchange_keeps_the_line_structure_of_the_preamble():
     text = f"{preamble}\n\n> q one\nanswer one\n\n> q two\nanswer two\n\n> q three\nanswer three\n"
     chunks = convo_miner.chunk_exchanges(text)
     assert chunks[0]["content"].startswith(preamble)
+
+
+# --- Upstream d313f89a (PR #3275): drawers of both chunkers are slices ---
+
+
+def _assert_verbatim_slices(content, chunks):
+    """The drawers are slices of ``content`` in order, and only blank lines are
+    left out between them: every line that holds text is stored unchanged."""
+    end = 0
+    full = False
+    for chunk in chunks:
+        text = chunk["content"]
+        start = content.find(text, end)
+        assert start != -1, f"not a slice of the source: {text!r}"
+        skipped = content[end:start]
+        assert not skipped.strip()
+        assert start == 0 or not skipped or skipped.endswith("\n"), f"lost indent: {text!r}"
+        assert end == 0 or not skipped or skipped.startswith("\n") or full
+        end = start + len(text)
+        full = len(text) == convo_miner.CHUNK_SIZE
+    assert not content[end:].strip()
+
+
+@pytest.mark.parametrize("prompts", [1, 2])
+def test_chunk_by_paragraph_keeps_code_indentation(prompts):
+    """A session with one or two prompts takes the paragraph path, which used
+    to strip the first line of every paragraph."""
+    code = (
+        "class Cache:\n"
+        "    def get(self, key):\n"
+        "        return self.data[key]\n"
+        "\n"
+        "    def put(self, key, value):\n"
+        "        self.data[key] = value"
+    )
+    content = f"> write a cache class please\n{code}\n" + "\n> and then what?\nShip it.\n" * (
+        prompts - 1
+    )
+    stored = "\n\n".join(c["content"] for c in convo_miner.chunk_exchanges(content))
+    assert code in stored
+
+
+def test_chunk_by_paragraph_line_group_keeps_its_indentation():
+    content = "\n".join(f"    step_{i}()" for i in range(60))
+    chunks = convo_miner.chunk_exchanges(content)
+    assert "\n".join(c["content"] for c in chunks) == content
+
+
+def test_chunk_by_paragraph_tiny_paragraph_keeps_the_blank_lines_before_it():
+    content = "A first paragraph of a useful length.\n\n\n\n    pass\n"
+    chunks = convo_miner.chunk_exchanges(content)
+    assert [c["content"] for c in chunks] == [content.rstrip("\n")]
+
+
+def test_chunk_by_exchange_user_line_keeps_its_indentation():
+    """An indented quote inside a response starts a unit of its own."""
+    content = (
+        "> how do I install it?\n1. Run this in the project folder:\n\n"
+        "    > npm install --save-dev some-package\n\n2. Restart the server.\n"
+        "> and then?\nNothing else is needed.\n"
+    )
+    _assert_verbatim_slices(content, convo_miner.chunk_exchanges(content))
+
+
+def test_chunk_by_exchange_tiny_unit_keeps_the_blank_line_before_it():
+    """Joining a small unit to the previous drawer keeps the separator that
+    stood between them in the source, not a single newline."""
+    content = (
+        "> what should we name the module?\nCall it palace_graph, it maps rooms.\n\n"
+        "> ok\n\n"
+        "> and the tests?\nMirror the module name under tests/ as usual.\n"
+    )
+    chunks = convo_miner.chunk_exchanges(content)
+    assert chunks[0]["content"].endswith("it maps rooms.\n\n> ok")
+    _assert_verbatim_slices(content, chunks)
 
 
 # --- Upstream 87e8baf (PR #732): 0-chunk files get a sentinel ---
