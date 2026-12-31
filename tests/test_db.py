@@ -140,6 +140,43 @@ class TestKnowledgeGraph:
         assert tid1 is not None
         assert tid2 == tid1, "Duplicate triple must return existing ID, not None"
 
+    @staticmethod
+    def _row(db, triple_id):
+        cur = db.conn().cursor()
+        cur.execute(
+            "SELECT valid_from, valid_to, confidence, source_closet, source_file "
+            "FROM triples WHERE id=%s",
+            (triple_id,),
+        )
+        return cur.fetchone()
+
+    def test_duplicate_triple_backfills_missing_metadata(self, db):
+        fact = ("test_fill_sub", "works_on", "test_fill_proj")
+        first = db.add_triple(*fact, confidence=0.5)
+        again = db.add_triple(
+            *fact, valid_from="2026-02-01", source_closet="c1", source_file="/f.md", confidence=0.75
+        )
+        assert again == first
+        assert self._row(db, first) == ("2026-02-01", None, 0.75, "c1", "/f.md")
+
+    def test_duplicate_triple_never_overwrites_settled_metadata(self, db):
+        fact = ("test_keep_sub", "works_on", "test_keep_proj")
+        first = db.add_triple(*fact, valid_from="2026-02-01", source_closet="c1", source_file="/a")
+        db.add_triple(
+            *fact, valid_from="2026-03-01", source_closet="c2", source_file="/b", confidence=0.5
+        )
+        assert self._row(db, first) == ("2026-02-01", None, 1.0, "c1", "/a")
+
+    def test_closed_import_stays_apart_from_current_fact(self, db):
+        fact = ("test_hist_sub", "uses", "test_hist_tool")
+        current = db.add_triple(*fact, valid_from="2026-12-19", confidence=0.5)
+        history = dict(valid_from="2026-10-12", valid_to="2026-11-12", source_file="/h.md")
+
+        past = db.add_triple(*fact, **history, confidence=0.9)
+        assert past != current
+        assert db.add_triple(*fact, **history, confidence=0.9) == past, "replay must be idempotent"
+        assert self._row(db, current) == ("2026-12-19", None, 0.5, None, None)
+
     def test_invalidate_sets_end_date(self, db):
         db.add_triple("test_inv_sub", "uses", "test_inv_tool")
         db.invalidate("test_inv_sub", "uses", "test_inv_tool", ended="2026-04-07")

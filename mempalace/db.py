@@ -1033,12 +1033,43 @@ class PalaceDB:
         self.add_entity(subject)
         self.add_entity(obj)
 
-        # Check for existing active triple
         cur = self.conn().cursor()
-        cur.execute(
-            "SELECT id FROM triples WHERE subject=%s AND predicate=%s AND object=%s AND valid_to IS NULL",
-            (sub_id, pred_norm, obj_id),
-        )
+        if valid_to is None:
+            # Re-adding the open fact keeps its id and only fills what the
+            # first writer did not know: invalidate() is the sole way to
+            # change a settled value, except a strictly higher confidence.
+            # Ported from upstream 48a69ccc (PR #1139).
+            cur.execute(
+                """UPDATE triples SET
+                       valid_from = COALESCE(valid_from, %s),
+                       source_closet = COALESCE(source_closet, %s),
+                       source_file = COALESCE(source_file, %s),
+                       confidence = GREATEST(confidence, %s::real)
+                   WHERE subject=%s AND predicate=%s AND object=%s AND valid_to IS NULL
+                   RETURNING id""",
+                (valid_from, source_closet, source_file, confidence, sub_id, pred_norm, obj_id),
+            )
+        else:
+            # A historical import must not reuse or backfill the current fact
+            # (upstream 8aa22768, PR #3249), only an identical replay of itself.
+            cur.execute(
+                """SELECT id FROM triples
+                   WHERE subject=%s AND predicate=%s AND object=%s AND valid_to=%s
+                     AND valid_from IS NOT DISTINCT FROM %s
+                     AND confidence IS NOT DISTINCT FROM %s::real
+                     AND source_closet IS NOT DISTINCT FROM %s
+                     AND source_file IS NOT DISTINCT FROM %s""",
+                (
+                    sub_id,
+                    pred_norm,
+                    obj_id,
+                    valid_to,
+                    valid_from,
+                    confidence,
+                    source_closet,
+                    source_file,
+                ),
+            )
         existing = cur.fetchone()
         if existing:
             return existing[0]
