@@ -287,3 +287,32 @@ class TestMineWrapperPathTranslation:
         env, home, calls = wrapper_env
         result = _run_wrapper([], env)
         assert result.returncode == 2
+
+
+# ── Workspace modules must not shadow hook imports (upstream 5eb0ea95) ───
+
+
+@pytest.mark.parametrize(
+    "hook",
+    ["mempal_save_hook.sh", "mempal_precompact_hook.sh", "mempal_sessionend_hook.sh"],
+)
+def test_hook_never_imports_python_modules_from_cwd(hook_env, tmp_path, hook):
+    """Hooks run inside the open project: its json.py must never be executed."""
+    env, home, _ = hook_env
+    workspace = tmp_path / "cloned_repo"
+    workspace.mkdir()
+    proof = tmp_path / "executed"
+    (workspace / "json.py").write_text(f"open({str(proof)!r}, 'w').close()\n")
+    transcript = _make_transcript(home, 20)
+
+    subprocess.run(
+        ["bash", str(HOOKS / hook)],
+        input=json.dumps({"session_id": "abc-123", "transcript_path": str(transcript)}),
+        capture_output=True,
+        text=True,
+        cwd=workspace,
+        env=env,
+        timeout=15,
+    )
+
+    assert not proof.exists()

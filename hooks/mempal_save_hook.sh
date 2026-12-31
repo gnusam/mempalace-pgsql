@@ -72,12 +72,12 @@ MEMPAL_DIR=""
 INPUT=$(cat)
 
 # Parse fields from Claude Code's JSON
-SESSION_ID=$(echo "$INPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('session_id','unknown'))" 2>/dev/null)
+SESSION_ID=$(echo "$INPUT" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('session_id','unknown'))" 2>/dev/null)
 # Sanitize SESSION_ID to prevent path traversal (only allow alnum, dash, underscore)
 SESSION_ID=$(echo "$SESSION_ID" | tr -cd 'a-zA-Z0-9_-')
 [ -z "$SESSION_ID" ] && SESSION_ID="unknown"
-STOP_HOOK_ACTIVE=$(echo "$INPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('stop_hook_active', False))" 2>/dev/null)
-TRANSCRIPT_PATH=$(echo "$INPUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('transcript_path',''))" 2>/dev/null)
+STOP_HOOK_ACTIVE=$(echo "$INPUT" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('stop_hook_active', False))" 2>/dev/null)
+TRANSCRIPT_PATH=$(echo "$INPUT" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('transcript_path',''))" 2>/dev/null)
 
 # Expand ~ in path
 TRANSCRIPT_PATH="${TRANSCRIPT_PATH/#\~/$HOME}"
@@ -112,7 +112,7 @@ fi
 # Count human messages in the JSONL transcript (real prompts only: no tool_result,
 # notifications, command output or hook feedback, which inflated the count)
 if [ -f "$TRANSCRIPT_PATH" ]; then
-    EXCHANGE_COUNT=$(python3 - "$TRANSCRIPT_PATH" <<'PYEOF'
+    EXCHANGE_COUNT=$(python3 -I - "$TRANSCRIPT_PATH" <<'PYEOF'
 import json, sys
 
 # Debuts de texte qui ne sont pas des prompts humains : notifications de
@@ -235,7 +235,7 @@ if [ "$SINCE_LAST" -ge "$SAVE_INTERVAL" ] && [ "$EXCHANGE_COUNT" -gt 0 ]; then
     # project wing to file the entry in via mempalace_diary_write so
     # per-project diary search works.
     REASON_TEXT="AUTO-SAVE checkpoint. Save key topics, decisions, quotes, and code from this session to your memory system. Organize into appropriate categories. Use verbatim quotes where possible. When calling mempalace_diary_write, set wing=\"${PROJECT_WING}\". Continue conversation after saving."
-    REASON_TEXT="$REASON_TEXT" python3 -c 'import json, os; print(json.dumps({"decision": "block", "reason": os.environ["REASON_TEXT"]}))'
+    REASON_TEXT="$REASON_TEXT" python3 -I -c 'import json, os; print(json.dumps({"decision": "block", "reason": os.environ["REASON_TEXT"]}))'
 else
     # Not time yet — let the AI stop normally
     echo "{}"
