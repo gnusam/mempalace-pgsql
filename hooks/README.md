@@ -12,6 +12,8 @@ These hook scripts make MemPalace save automatically. No manual "save" commands 
 
 The AI does the actual filing — it knows the conversation context, so it classifies memories into the right wings/halls/closets. The hooks just tell it WHEN to save.
 
+On a workstation whose MCP server points at a palace on another machine, `touch ~/.mempalace/no_local_mine`: the wrapper then mines nothing instead of filling a local database nobody reads.
+
 All three hooks mine through Docker via `mine-wrapper.sh` at the repo root: the host python does not need any of the mining dependencies (psycopg2, sentence-transformers) — the wrapper reuses the same image as the MCP server, translates host paths to container mounts, and serializes concurrent mines with a flock. The background mines of the Stop and SessionEnd hooks wait up to 5 minutes for it (`MEMPAL_MINE_LOCK_WAIT`, in seconds; `0` skips at once); PreCompact and manual runs skip if a mine is already running. SessionEnd cannot block or message the AI (and Claude Code budgets it at ~1.5s), so it only detaches the CLI mine and returns immediately (adapted from upstream `d09392c`, #1341).
 
 ## Install — Claude Code

@@ -44,6 +44,12 @@ if [ -z "$HOST_PATH" ]; then
     exit 2
 fi
 
+# ── Client workstation: the palace lives on another machine ─────────
+# Mining here would fill a local database that no MCP server reads.
+if [ -e "$HOME/.mempalace/no_local_mine" ]; then
+    exit 0
+fi
+
 # ── Serialize concurrent mines (skip, or queue when asked) ──────────
 LOCK_WAIT="${MEMPAL_MINE_LOCK_WAIT:-0}"
 exec 9>"$STATE_DIR/mine.lock"

@@ -256,6 +256,17 @@ def _run_wrapper(args, env):
     )
 
 
+def test_no_local_mine_marker_keeps_docker_untouched(wrapper_env):
+    env, home, calls = wrapper_env
+    (home / ".mempalace").mkdir(exist_ok=True)
+    (home / ".mempalace" / "no_local_mine").touch()
+
+    result = _run_wrapper([str(home), "--mode", "convos"], env)
+
+    assert result.returncode == 0
+    assert not calls.exists() or calls.read_text() == ""
+
+
 class TestMineWrapperPathTranslation:
     def _docker_run_line(self, calls):
         runs = [ln for ln in calls.read_text().splitlines() if ln.startswith("run ")]
