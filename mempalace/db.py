@@ -295,11 +295,12 @@ class PalaceDB:
 
         Rows outside the (ingest_mode, extract_mode) scope survive: see
         _scope_clause. MCP-owned rows are one of them, and the upsert leaves
-        a chunk whose slot they hold unwritten (NOT_MCP_OWNED_SQL). An empty ``chunks`` list purges the scope's rows —
-        a file whose current content yields nothing must not keep serving
-        its old drawers. The file's registry sentinel is dropped whenever
-        real chunks land, so a formerly-empty file doesn't keep a stale
-        sentinel that fails the freshness check forever.
+        a chunk whose slot they hold unwritten (NOT_MCP_OWNED_SQL). An empty
+        ``chunks`` list purges the scope's rows — a file whose current content
+        yields nothing must not keep serving its old drawers. The file's
+        registry sentinel is dropped whenever real chunks land, so a
+        formerly-empty file doesn't keep a stale sentinel that fails the
+        freshness check forever.
 
         A chunk already stored in this scope with the same text is neither
         re-embedded nor redated: only its metadata is merged, so ``filed_at``
@@ -450,12 +451,12 @@ class PalaceDB:
         # adds, or an add and a mined chunk, overwrite each other). MCP rows
         # are marked ingest_mode='mcp' and get no source_mtime, which keeps
         # them out of mining (see NOT_MCP_OWNED_SQL). Deterministic per content,
-        # so re-filing identical content is idempotent (same ID → upsert
-        # becomes a no-op UPDATE with the same values). This replaces the
-        # old content[:200] + datetime.now() hash which produced a fresh ID
-        # every call and let the same content pile up as duplicates; it is
-        # also the fix for upstream findings #6 (TOCTOU) and #13 (non-
-        # deterministic IDs).
+        # so re-filing identical content is idempotent (same ID, suffixed when
+        # an edited row holds it, see below → upsert becomes a no-op UPDATE
+        # with the same values). This replaces the old content[:200] +
+        # datetime.now() hash which produced a fresh ID every call and let the
+        # same content pile up as duplicates; it is also the fix for upstream
+        # findings #6 (TOCTOU) and #13 (non-deterministic IDs).
         # Sanitize before hashing so the drawer ID stays consistent with the
         # stored (cleaned) content across re-mines of the same file.
         content = _sanitize_pg_str(content)
